@@ -367,6 +367,14 @@
       .send-box p { margin: 0; font-weight: 700; }
       #send-form { display: flex; flex-direction: column; gap: 0.5rem; }
       .send-box button { flex: none; }
+      #lists-form, .reg { display: flex; flex-direction: column; gap: 0.5rem; }
+      .picker { margin-top: 1rem; border-radius: 16px; border: 2px solid var(--border); background: var(--surface); color: var(--text); padding: 0.75rem; }
+      .picker fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+      .picker fieldset + fieldset { margin-top: 0.75rem; }
+      .picker legend { font-size: 14px; font-weight: 900; padding: 0; margin-bottom: 0.375rem; }
+      .picker label { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+      .picker input { width: 26px; height: 26px; flex-shrink: 0; accent-color: #FF4D8D; }
+      .picker p { margin: 0; font-size: 13px; color: var(--dim); }
       .hidden { display: none !important; }
     </style>
   </head>
@@ -393,6 +401,11 @@
           <input id="send-pass" type="password" class="input-edit" autocomplete="off" maxlength="60">
           <button type="button" class="btn-save" id="send-save">設定を保存</button>
         </div>
+      </div>
+
+      <div class="send-box">
+        <button type="button" class="btn-cancel" id="lists-reload">場所と車を最新にする</button>
+        <p id="lists-status" role="status"></p>
       </div>
 
       <div class="alert hidden" id="form-error" role="alert"></div>
@@ -428,7 +441,7 @@
 
     <div id="modal-root"></div>
 
-    <script>window.SEND_URL = "https://script.google.com/macros/s/AKfycbxH5etOj0W0b8FjYgIGgZ7gFcccf78jzEteO6fh0KUpyDmpEROKNcbbWsDqPM4_0K4FnA/exec";</script>
+    <script>window.SEND_URL = "https://script.google.com/macros/s/AKfycbwoRaqQt_p2mCJUJZUUlS3saOBe4T2d0N6lLh1L8YnVuWLqJoxYb4MNeB4EYVNHf8dx_A/exec";</script>
     <script>
       "use strict";
 
@@ -460,7 +473,7 @@
       }
 
       /* ===== 管理者への送信 ===== */
-      var LS_DRIVER = "taxi-share:driver", LS_PASS = "taxi-share:pass", LS_SENT = "taxi-share:sent";
+      var LS_DRIVER = "taxi-share:driver", LS_PASS = "taxi-share:pass", LS_SENT = "taxi-share:sent:" + String(window.SEND_URL).slice(-20);
       var sending = false, sendError = "";
       function store(k) { try { return window.localStorage.getItem(k) || ""; } catch (e) { return ""; } }
       function sentMap() { try { return JSON.parse(store(LS_SENT)) || {}; } catch (e) { return {}; } }
@@ -469,9 +482,12 @@
         if (name) trips.forEach(function (t) { if (!t.driver) t.driver = name; });
       }
       function payload(t) {
-        return { id: String(t.id), driver: t.driver || "", passenger: t.passengerName || "",
+        var p = { id: String(t.id), driver: t.driver || "", passenger: t.passengerName || "",
           pickupAt: t.pickupAt, pickupKm: t.pickupDistanceKm, dropoffAt: t.dropoffAt,
           dropoffKm: t.dropoffDistanceKm, memo: t.memo || "", deleted: false };
+        if (t.car) p.car = t.car;
+        if (t.places && t.places.length) p.places = t.places.join("、");
+        return p;
       }
       /* 前回送った内容と違う記録（追加・修正・削除）だけを返す */
       function pending() {
@@ -514,6 +530,58 @@
             sendChanges();
           })
           .catch(function () { sending = false; sendError = "通信できません。あとで自動で送り直します"; showSend(); });
+      }
+
+      /* ===== 場所と車 ===== */
+      var LS_LISTS = "taxi-share:lists:" + String(window.SEND_URL).slice(-20);
+      function lists() {
+        var v = null;
+        try { v = JSON.parse(window.localStorage.getItem(LS_LISTS)); } catch (e) { v = null; }
+        return { places: (v && v.places) || [], cars: (v && v.cars) || [] };
+      }
+      function pickDraft() {
+        var v = null;
+        try { v = JSON.parse(draftGet("pick")); } catch (e) { v = null; }
+        return { car: (v && v.car) || "", places: (v && v.places) || [] };
+      }
+      function pickerHTML(sel) {
+        var l = lists();
+        function group(kind, title, names, chosen) {
+          /* 登録から消した名前でも、記録に付いていれば表示する */
+          var all = names.concat(chosen.filter(function (c) { return names.indexOf(c) < 0; }));
+          return '<fieldset><legend>' + title + '</legend>' + (all.length ? all.map(function (n) {
+            return '<label><input type="checkbox" data-pick="' + kind + '" value="' + esc(n) + '"' + (chosen.indexOf(n) >= 0 ? " checked" : "") + '><span>' + esc(n) + '</span></label>';
+          }).join("") : '<p>管理者が登録すると、ここに表示されます</p>') + '</fieldset>';
+        }
+        return '<div class="picker">' +
+          group("car", "使った車（1台）", l.cars, sel.car ? [sel.car] : []) +
+          group("places", "乗車から降車までの場所", l.places, sel.places || []) + '</div>';
+      }
+      function bindPicker(root, sel, onChange) {
+        var boxes = root.querySelectorAll("[data-pick]");
+        function checked(kind) {
+          return Array.prototype.filter.call(boxes, function (b) { return b.getAttribute("data-pick") === kind && b.checked; })
+            .map(function (b) { return b.value; });
+        }
+        Array.prototype.forEach.call(boxes, function (box) {
+          box.addEventListener("change", function () {
+            if (box.getAttribute("data-pick") === "car" && box.checked) {
+              Array.prototype.forEach.call(boxes, function (b) { if (b !== box && b.getAttribute("data-pick") === "car") b.checked = false; });
+            }
+            sel.car = checked("car")[0] || "";
+            sel.places = checked("places");
+            if (onChange) onChange();
+          });
+        });
+      }
+      function tripPicker(t) {
+        bindPicker(heroEl, t, function () { saveTrips(); renderList(); bindEditButtons(listEl); bindListButtons(); });
+      }
+      function pickText(t) {
+        var parts = [];
+        if (t.car) parts.push("車：" + t.car);
+        if (t.places && t.places.length) parts.push("場所：" + t.places.join("、"));
+        return parts.join(" ／ ");
       }
 
       /* ===== ユーティリティ ===== */
@@ -653,6 +721,7 @@
               '<p class="field-note">入力しなくても記録できます。あとから編集もできます。</p>' +
               '<input id="pickup-distance" aria-label="乗車前の距離（km）" inputmode="decimal" type="text" placeholder="例：12345.6" class="input-main input-km" value="' + esc(draftGet("pickupDist") || "") + '">' +
             '</div>' +
+            pickerHTML(pickDraft()) +
             '<button type="button" class="btn-hero" id="btn-start" aria-label="乗車を記録する">★ 乗 車 ★</button>' +
             '<p class="hero-note">押した時刻と距離が自動で保存されます</p>' +
           '</div>' +
@@ -675,6 +744,7 @@
               '<div class="stat-box"><p class="k">乗車時 距離</p><p class="v">' + (t.pickupDistanceKm != null ? esc(t.pickupDistanceKm) + " km" : "—") + '</p></div>' +
             '</div>' +
             '<button type="button" class="btn-ghost-dark" data-edit="' + t.id + '" aria-label="乗車中の記録を編集">名前・距離を編集する</button>' +
+            pickerHTML(t) +
             '<div style="margin-top:1.25rem;">' +
               '<label class="dark-label" for="dropoff-distance">降車時の距離 <span class="opt">（km・空欄でもOK）</span></label>' +
               '<input id="dropoff-distance" aria-label="降車時の距離（km）" inputmode="decimal" type="text" placeholder="例：12358.2" class="input-dark" value="' + esc(draftGet("dropoffDist:" + t.id) || "") + '">' +
@@ -727,6 +797,7 @@
               '<button type="button" class="btn-save-dist" id="btn-save-dist" aria-label="確認画面で入力した距離を保存">' + (confirmDistSaved ? "✓ 距離を保存しました" : "距離を保存する") + '</button>' +
             '</div>' +
             (meta ? '<p class="confirm-meta" id="confirm-meta">' + esc(meta) + '</p>' : '<p class="confirm-meta" id="confirm-meta"></p>') +
+            pickerHTML(t) +
             '<button type="button" class="btn-ghost-light" data-edit="' + t.id + '" aria-label="降車した記録を編集">内容を直す（編集）</button>' +
             '<label class="check-label">' +
               '<input type="checkbox" id="confirm-check" aria-label="記録内容を確認しました" ' + (confirmChecked ? "checked" : "") + '>' +
@@ -763,6 +834,7 @@
             '<span class="trip-arrow" aria-hidden="true">→</span>' +
             '<div class="time-box dropoff"><span class="k">降車 </span><span class="tm">' + (t.dropoffAt ? esc(formatTime(t.dropoffAt)) : "--:--") + '</span><span class="km">' + (t.dropoffAt ? (t.dropoffDistanceKm != null ? esc(t.dropoffDistanceKm) + " km" : "距離なし") : "—") + '</span></div>' +
           '</div>' +
+          (pickText(t) ? '<p class="trip-memo">' + esc(pickText(t)) + '</p>' : '') +
           (t.memo ? '<p class="trip-memo">' + esc(t.memo) + '</p>' : '');
         if (confirmDeleteId === t.id) {
           html += '' +
@@ -881,6 +953,8 @@
         var distEl = document.getElementById("pickup-distance");
         nameEl.addEventListener("input", function () { draftSet("name", nameEl.value); });
         distEl.addEventListener("input", function () { draftSet("pickupDist", distEl.value); });
+        var sel = pickDraft();
+        bindPicker(heroEl, sel, function () { draftSet("pick", JSON.stringify(sel)); });
         document.getElementById("btn-start").addEventListener("click", function () {
           if (!isValidDistance(distEl.value)) {
             formError = "距離は数字で入力してください（空欄でも大丈夫です）";
@@ -896,8 +970,11 @@
             dropoffAt: null,
             dropoffDistanceKm: null,
             memo: "",
+            car: sel.car,
+            places: sel.places,
             confirmed: false
           });
+          draftRemove("pick");
           draftRemove("name");
           draftRemove("pickupDist");
           saveTrips();
@@ -907,6 +984,7 @@
       }
 
       function bindRiding(t) {
+        tripPicker(t);
         var distEl = document.getElementById("dropoff-distance");
         distEl.addEventListener("input", function () { draftSet("dropoffDist:" + t.id, distEl.value); });
         document.getElementById("btn-finish").addEventListener("click", function () {
@@ -927,6 +1005,7 @@
       }
 
       function bindConfirm(t) {
+        tripPicker(t);
         var pEl = document.getElementById("confirm-pickup-dist");
         var dEl = document.getElementById("confirm-dropoff-dist");
         function onInput() {
@@ -995,7 +1074,9 @@
           hasDropoff: !!t.dropoffAt,
           dropoffAtLocal: t.dropoffAt ? toLocalInput(t.dropoffAt) : nowLocalInput(),
           dropoffDistance: t.dropoffDistanceKm != null ? String(t.dropoffDistanceKm) : "",
-          memo: t.memo || ""
+          memo: t.memo || "",
+          car: t.car || "",
+          places: (t.places || []).slice()
         };
         renderModal();
       }
@@ -1009,7 +1090,9 @@
           hasDropoff: true,
           dropoffAtLocal: nowLocalInput(),
           dropoffDistance: "",
-          memo: ""
+          memo: "",
+          car: "",
+          places: []
         };
         renderModal();
       }
@@ -1062,6 +1145,7 @@
                 '<textarea id="edit-memo" aria-label="編集：メモ" rows="2" placeholder="例：駅前から病院まで" class="input-edit">' + esc(edit.memo) + '</textarea>' +
               '</div>' +
             '</div>' +
+            pickerHTML(edit) +
             '<div class="modal-actions">' +
               '<button type="button" class="btn-cancel" id="modal-cancel" aria-label="編集をキャンセル">キャンセル</button>' +
               '<button type="button" class="btn-save" id="modal-save" aria-label="編集内容を保存">保存する</button>' +
@@ -1080,6 +1164,7 @@
           if (dDist) edit.dropoffDistance = dDist.value;
           edit.memo = document.getElementById("edit-memo").value;
         }
+        bindPicker(modalRoot, edit);
         document.getElementById("modal-close").addEventListener("click", function () { edit = null; renderModal(); });
         document.getElementById("modal-cancel").addEventListener("click", function () { edit = null; renderModal(); });
         document.getElementById("modal-backdrop").addEventListener("click", function (e) {
@@ -1115,6 +1200,8 @@
               dropoffAt: dropoffAt,
               dropoffDistanceKm: edit.hasDropoff ? parseDistance(edit.dropoffDistance) : null,
               memo: edit.memo,
+              car: edit.car,
+              places: edit.places,
               confirmed: true
             });
           } else {
@@ -1126,6 +1213,8 @@
               t.dropoffAt = dropoffAt;
               t.dropoffDistanceKm = edit.hasDropoff ? parseDistance(edit.dropoffDistance) : null;
               t.memo = edit.memo;
+              t.car = edit.car;
+              t.places = edit.places;
               if (!dropoffAt) t.confirmed = false;
             }
           }
@@ -1169,7 +1258,34 @@
         sendError = "";
         form.classList.add("hidden");
         saveTrips();
+        loadLists(true);
       });
+      /* 管理者がスプレッドシートに登録した場所と車を受け取る */
+      var loadingLists = false;
+      function loadLists(byButton) {
+        var status = document.getElementById("lists-status");
+        function say(text) { if (byButton) status.textContent = text; }
+        if (!window.SEND_URL || !store(LS_PASS)) { say("先に「運転者の設定」を入力してください"); return; }
+        if (loadingLists) return;
+        loadingLists = true;
+        say("確認しています…");
+        fetch(window.SEND_URL, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ pass: store(LS_PASS), action: "lists" }) })
+          .then(function (r) { return r.json(); })
+          .then(function (res) {
+            loadingLists = false;
+            if (!res.ok || !res.lists) { say(res.error === "pass" ? "合言葉が違います" : "受け取れませんでした"); return; }
+            var next = JSON.stringify(res.lists), changed = next !== store(LS_LISTS);
+            try { window.localStorage.setItem(LS_LISTS, next); } catch (e) { say("このiPhoneに保存できません"); return; }
+            say("最新です ✓");
+            var typing = heroEl.contains(document.activeElement) && document.activeElement.type !== "checkbox";
+            if (changed && !typing) { renderHero(); }
+          })
+          .catch(function () { loadingLists = false; say("通信できません。前回の内容を使います"); });
+      }
+      document.getElementById("lists-reload").addEventListener("click", function () { loadLists(true); });
+      document.addEventListener("visibilitychange", function () { if (!document.hidden) loadLists(false); });
+      loadLists(false);
       window.addEventListener("online", sendChanges);
       setInterval(sendChanges, 60000);
       sendChanges();
