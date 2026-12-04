@@ -369,9 +369,9 @@
       .send-box button { flex: none; }
       #lists-form, .reg { display: flex; flex-direction: column; gap: 0.5rem; }
       .picker { margin-top: 1rem; border-radius: 16px; border: 2px solid var(--border); background: var(--surface); color: var(--text); padding: 0.75rem; }
-      .picker fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
-      .picker fieldset + fieldset { margin-top: 0.75rem; }
-      .picker legend { font-size: 14px; font-weight: 900; padding: 0; margin-bottom: 0.375rem; }
+      .picker details + details { border-top: 1px solid var(--border); }
+      .picker summary { min-height: 2.75rem; padding: 0.625rem 0; font-size: 14px; font-weight: 900; cursor: pointer; overflow-wrap: anywhere; }
+      .picker summary b { margin-left: 0.75rem; font-size: 16px; color: var(--accent-deep); }
       .picker label { display: flex; align-items: center; gap: 0.75rem; min-height: 2.75rem; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
       .picker input { width: 26px; height: 26px; flex-shrink: 0; accent-color: #FF4D8D; }
       .picker p { margin: 0; font-size: 13px; color: var(--dim); }
@@ -399,6 +399,7 @@
           <input id="driver-name" type="text" class="input-edit" autocomplete="off" maxlength="30">
           <label for="send-pass">合言葉（管理者から聞いてください）</label>
           <input id="send-pass" type="password" class="input-edit" autocomplete="off" maxlength="60">
+          <button type="button" class="btn-cancel" id="pass-show" aria-pressed="false">合言葉を表示する</button>
           <button type="button" class="btn-save" id="send-save">設定を保存</button>
         </div>
       </div>
@@ -486,7 +487,7 @@
           pickupAt: t.pickupAt, pickupKm: t.pickupDistanceKm, dropoffAt: t.dropoffAt,
           dropoffKm: t.dropoffDistanceKm, memo: t.memo || "", deleted: false };
         if (t.car) p.car = t.car;
-        if (t.places && t.places.length) p.places = t.places.join("、");
+        if (placeText(t)) p.places = placeText(t);
         return p;
       }
       /* 前回送った内容と違う記録（追加・修正・削除）だけを返す */
@@ -542,45 +543,47 @@
       function pickDraft() {
         var v = null;
         try { v = JSON.parse(draftGet("pick")); } catch (e) { v = null; }
-        return { car: (v && v.car) || "", places: (v && v.places) || [] };
+        return { car: (v && v.car) || "", from: (v && v.from) || "" };
       }
-      function pickerHTML(sel) {
+      var PICKS = { car: "使った車", from: "乗車の場所", to: "降車の場所" };
+      var opened = {};
+      function pickerHTML(sel, withTo) {
         var l = lists();
-        function group(kind, title, names, chosen) {
+        return '<div class="picker">' + (withTo ? ["car", "from", "to"] : ["car", "from"]).map(function (kind) {
+          var names = (kind === "car" ? l.cars : l.places).slice(), chosen = sel[kind] || "";
           /* 登録から消した名前でも、記録に付いていれば表示する */
-          var all = names.concat(chosen.filter(function (c) { return names.indexOf(c) < 0; }));
-          return '<fieldset><legend>' + title + '</legend>' + (all.length ? all.map(function (n) {
-            return '<label><input type="checkbox" data-pick="' + kind + '" value="' + esc(n) + '"' + (chosen.indexOf(n) >= 0 ? " checked" : "") + '><span>' + esc(n) + '</span></label>';
-          }).join("") : '<p>管理者が登録すると、ここに表示されます</p>') + '</fieldset>';
-        }
-        return '<div class="picker">' +
-          group("car", "使った車（1台）", l.cars, sel.car ? [sel.car] : []) +
-          group("places", "乗車から降車までの場所", l.places, sel.places || []) + '</div>';
+          if (chosen && names.indexOf(chosen) < 0) names.push(chosen);
+          return '<details data-fold="' + kind + '"' + (opened[kind] ? " open" : "") + '><summary>' + PICKS[kind] +
+            '<b>' + esc(chosen || "選んでください") + '</b></summary>' + (names.length ? names.map(function (n) {
+              return '<label><input type="checkbox" data-pick="' + kind + '" value="' + esc(n) + '"' + (chosen === n ? " checked" : "") + '><span>' + esc(n) + '</span></label>';
+            }).join("") : '<p>管理者が登録すると、ここに表示されます</p>') + '</details>';
+        }).join("") + '</div>';
       }
       function bindPicker(root, sel, onChange) {
-        var boxes = root.querySelectorAll("[data-pick]");
-        function checked(kind) {
-          return Array.prototype.filter.call(boxes, function (b) { return b.getAttribute("data-pick") === kind && b.checked; })
-            .map(function (b) { return b.value; });
-        }
-        Array.prototype.forEach.call(boxes, function (box) {
-          box.addEventListener("change", function () {
-            if (box.getAttribute("data-pick") === "car" && box.checked) {
-              Array.prototype.forEach.call(boxes, function (b) { if (b !== box && b.getAttribute("data-pick") === "car") b.checked = false; });
-            }
-            sel.car = checked("car")[0] || "";
-            sel.places = checked("places");
-            if (onChange) onChange();
+        Array.prototype.forEach.call(root.querySelectorAll("[data-fold]"), function (fold) {
+          var kind = fold.getAttribute("data-fold"), boxes = fold.querySelectorAll("[data-pick]");
+          fold.addEventListener("toggle", function () { opened[kind] = fold.open; });
+          Array.prototype.forEach.call(boxes, function (box) {
+            box.addEventListener("change", function () {
+              Array.prototype.forEach.call(boxes, function (b) { if (b !== box) b.checked = false; });
+              sel[kind] = box.checked ? box.value : "";
+              fold.querySelector("b").textContent = sel[kind] || "選んでください";
+              if (onChange) onChange();
+            });
           });
         });
       }
       function tripPicker(t) {
         bindPicker(heroEl, t, function () { saveTrips(); renderList(); bindEditButtons(listEl); bindListButtons(); });
       }
+      function placeText(t) {
+        if (t.from || t.to) return (t.from || "（未選択）") + " → " + (t.to || "（未選択）");
+        return (t.places || []).join("、");
+      }
       function pickText(t) {
         var parts = [];
         if (t.car) parts.push("車：" + t.car);
-        if (t.places && t.places.length) parts.push("場所：" + t.places.join("、"));
+        if (placeText(t)) parts.push("場所：" + placeText(t));
         return parts.join(" ／ ");
       }
 
@@ -744,7 +747,7 @@
               '<div class="stat-box"><p class="k">乗車時 距離</p><p class="v">' + (t.pickupDistanceKm != null ? esc(t.pickupDistanceKm) + " km" : "—") + '</p></div>' +
             '</div>' +
             '<button type="button" class="btn-ghost-dark" data-edit="' + t.id + '" aria-label="乗車中の記録を編集">名前・距離を編集する</button>' +
-            pickerHTML(t) +
+            pickerHTML(t, true) +
             '<div style="margin-top:1.25rem;">' +
               '<label class="dark-label" for="dropoff-distance">降車時の距離 <span class="opt">（km・空欄でもOK）</span></label>' +
               '<input id="dropoff-distance" aria-label="降車時の距離（km）" inputmode="decimal" type="text" placeholder="例：12358.2" class="input-dark" value="' + esc(draftGet("dropoffDist:" + t.id) || "") + '">' +
@@ -797,7 +800,7 @@
               '<button type="button" class="btn-save-dist" id="btn-save-dist" aria-label="確認画面で入力した距離を保存">' + (confirmDistSaved ? "✓ 距離を保存しました" : "距離を保存する") + '</button>' +
             '</div>' +
             (meta ? '<p class="confirm-meta" id="confirm-meta">' + esc(meta) + '</p>' : '<p class="confirm-meta" id="confirm-meta"></p>') +
-            pickerHTML(t) +
+            pickerHTML(t, true) +
             '<button type="button" class="btn-ghost-light" data-edit="' + t.id + '" aria-label="降車した記録を編集">内容を直す（編集）</button>' +
             '<label class="check-label">' +
               '<input type="checkbox" id="confirm-check" aria-label="記録内容を確認しました" ' + (confirmChecked ? "checked" : "") + '>' +
@@ -971,10 +974,12 @@
             dropoffDistanceKm: null,
             memo: "",
             car: sel.car,
-            places: sel.places,
+            from: sel.from,
+            to: "",
             confirmed: false
           });
           draftRemove("pick");
+          opened = {};
           draftRemove("name");
           draftRemove("pickupDist");
           saveTrips();
@@ -1076,7 +1081,9 @@
           dropoffDistance: t.dropoffDistanceKm != null ? String(t.dropoffDistanceKm) : "",
           memo: t.memo || "",
           car: t.car || "",
-          places: (t.places || []).slice()
+          places: (t.places || []).slice(),
+          from: t.from || "",
+          to: t.to || ""
         };
         renderModal();
       }
@@ -1092,7 +1099,9 @@
           dropoffDistance: "",
           memo: "",
           car: "",
-          places: []
+          places: [],
+          from: "",
+          to: ""
         };
         renderModal();
       }
@@ -1145,7 +1154,7 @@
                 '<textarea id="edit-memo" aria-label="編集：メモ" rows="2" placeholder="例：駅前から病院まで" class="input-edit">' + esc(edit.memo) + '</textarea>' +
               '</div>' +
             '</div>' +
-            pickerHTML(edit) +
+            pickerHTML(edit, true) +
             '<div class="modal-actions">' +
               '<button type="button" class="btn-cancel" id="modal-cancel" aria-label="編集をキャンセル">キャンセル</button>' +
               '<button type="button" class="btn-save" id="modal-save" aria-label="編集内容を保存">保存する</button>' +
@@ -1202,6 +1211,8 @@
               memo: edit.memo,
               car: edit.car,
               places: edit.places,
+              from: edit.from,
+              to: edit.to,
               confirmed: true
             });
           } else {
@@ -1215,6 +1226,8 @@
               t.memo = edit.memo;
               t.car = edit.car;
               t.places = edit.places;
+              t.from = edit.from;
+              t.to = edit.to;
               if (!dropoffAt) t.confirmed = false;
             }
           }
@@ -1257,6 +1270,8 @@
         try { window.localStorage.setItem(LS_DRIVER, name); window.localStorage.setItem(LS_PASS, pass); } catch (e) { return; }
         sendError = "";
         form.classList.add("hidden");
+        document.getElementById("send-pass").type = "password";
+        document.getElementById("pass-show").textContent = "合言葉を表示する";
         saveTrips();
         loadLists(true);
       });
@@ -1286,6 +1301,12 @@
       document.getElementById("lists-reload").addEventListener("click", function () { loadLists(true); });
       document.addEventListener("visibilitychange", function () { if (!document.hidden) loadLists(false); });
       loadLists(false);
+      document.getElementById("pass-show").addEventListener("click", function () {
+        var input = document.getElementById("send-pass"), show = input.type === "password";
+        input.type = show ? "text" : "password";
+        this.textContent = show ? "合言葉を隠す" : "合言葉を表示する";
+        this.setAttribute("aria-pressed", show ? "true" : "false");
+      });
       window.addEventListener("online", sendChanges);
       setInterval(sendChanges, 60000);
       sendChanges();
